@@ -7,6 +7,7 @@ import { AccountSwitchError, createLumen, pageTitle, type Lumen, type RemoteUpda
 import { ops as clientOps } from "@lumen/shared/schema/client";
 import { server_ops } from "@lumen/shared/schema/server";
 import { backfillRegistry, createApp } from "./app";
+import { memoryStore } from "./files";
 import { openDb } from "./db";
 
 const LEGACY = "l".repeat(32);
@@ -31,7 +32,7 @@ function bunDriver(): SqlDriver {
 
 function world() {
   const db = openDb(":memory:");
-  const { app } = createApp(db, { legacyToken: LEGACY });
+  const { app } = createApp(db, { legacyToken: LEGACY, files: memoryStore() });
   const net = { online: true };
   const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     if (!net.online) throw new TypeError("fetch failed");
@@ -316,3 +317,31 @@ describe("AI connection (MCP)", () => {
     expect((await app.request(new URL(url).pathname, { method: "POST", body: "{}" })).status).toBe(401);
   });
 });
+
+describe("files", () => {
+  it("keeps a file on the device, uploads it after sync, and opens it on another device", async () => {
+    const w = world();
+    const desktop = await signIn(w.device("desktop"), "ada@lumen.test");
+    const space = (await desktop.getSpace())!;
+    const page = await desktop.createPage(space, null);
+    w.net.online = false;
+    const pdf = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55]);
+    const ref = await desktop.files.add({ spaceId: space.id, blockId: page, name: "Report.pdf", data: pdf });
+    expect(ref).toMatchObject({ name: "Report.pdf", type: "application/pdf", size: 8 });
+    // Offline: it opens here and waits to go up.
+    expect(await desktop.files.get(ref.id)).toEqual(pdf);
+    await desktop.files.flush();
+    expect((await desktop.files.pending()).map((p) => p.id)).toEqual([ref.id]);
+    w.net.online = true;
+    await desktop.sync!.sync();
+    await desktop.files.flush();
+    expect(await desktop.files.pending()).toEqual([]);
+
+    const phone = await signIn(w.device("phone"), "ada@lumen.test", "login");
+    expect(await phone.files.get(ref.id)).toEqual(pdf);
+    // Someone else can't fetch it.
+    const bob = await signIn(w.device("bob"), "bob@lumen.test");
+    expect(await bob.files.get(ref.id)).toBeUndefined();
+  });
+});
+
