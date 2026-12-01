@@ -52,6 +52,7 @@ export function createAuth(db: Db, notify: (userId: string, n: NewNotification) 
       password_hash: await Bun.password.hash(input.password),
       created_at: Date.now(),
       birthday: null,
+      modes: null,
     };
     db.insert(users).values(user).run();
     acceptInvites(user);

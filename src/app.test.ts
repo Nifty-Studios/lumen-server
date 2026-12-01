@@ -303,11 +303,21 @@ describe("notifications, friends and the dictionary", () => {
     const api = setup();
     const a = await api.signUp("a@lumen.test");
     const b = await api.signUp("b@lumen.test");
-    expect((await api.call(a.token, "GET", "/profile")).body).toEqual({ birthday: null });
-    expect((await api.call(a.token, "POST", "/profile", { birthday: "1990-02-29" })).body).toEqual({ birthday: "1990-02-29" });
+    expect((await api.call(a.token, "GET", "/profile")).body).toEqual({ birthday: null, modes: null });
+    expect((await api.call(a.token, "POST", "/profile", { birthday: "1990-02-29" })).body).toEqual({ birthday: "1990-02-29", modes: null });
     expect((await api.call(a.token, "POST", "/profile", { birthday: "13-01" })).status).toBe(400);
-    expect((await api.call(b.token, "GET", "/profile")).body).toEqual({ birthday: null });
+    expect((await api.call(b.token, "GET", "/profile")).body).toEqual({ birthday: null, modes: null });
     expect(api.sent.some((s) => s.msg.type === "profile" && s.users.includes(a.user.id))).toBe(true);
-    expect((await api.call(a.token, "POST", "/profile", { birthday: "12-25" })).body).toEqual({ birthday: "12-25" });
+    expect((await api.call(a.token, "POST", "/profile", { birthday: "12-25" })).body).toEqual({ birthday: "12-25", modes: null });
+  });
+
+  it("keeps what each person uses Lumen for, apart from the birthday", async () => {
+    const api = setup();
+    const a = await api.signUp("a@lumen.test");
+    const modes = { tasks: true, notes: false, writing: true };
+    expect((await api.call(a.token, "POST", "/profile", { birthday: "03-04" })).status).toBe(200);
+    expect((await api.call(a.token, "POST", "/profile", { modes })).body).toEqual({ birthday: "03-04", modes });
+    expect((await api.call(a.token, "POST", "/profile", { modes: { tasks: "yes" } })).status).toBe(400);
+    expect((await api.call(a.token, "POST", "/profile", { birthday: null })).body).toEqual({ birthday: null, modes });
   });
 });

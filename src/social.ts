@@ -9,7 +9,7 @@ import {
   dictionaryChangeSchema,
   friendRequestSchema,
   markReadSchema,
-  profileSchema,
+  profileChangeSchema,
   uuidv7,
   type Friend,
   type LumenNotification,
@@ -253,17 +253,24 @@ export function mountSocial(app: Hono<Env>, db: Db, hub: Hub | undefined) {
     return c.json(dictionary(me));
   });
 
-  // --- profile (the birthday the calendar celebrates) ---
+  // --- profile (the birthday the calendar celebrates, and what Lumen is used for) ---
 
-  const profile = (userId: string): Profile => ({ birthday: db.select({ b: users.birthday }).from(users).where(eq(users.id, userId)).get()?.b ?? null });
+  const profile = (userId: string): Profile => {
+    const row = db.select({ b: users.birthday, m: users.modes }).from(users).where(eq(users.id, userId)).get();
+    return { birthday: row?.b ?? null, modes: row?.m ?? null };
+  };
 
   app.get("/profile", (c) => c.json(profile(c.get("user").id)));
 
   app.post("/profile", async (c) => {
-    const parsed = profileSchema.safeParse(await c.req.json().catch(() => null));
+    const parsed = profileChangeSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid request" }, 400);
     const me = c.get("user").id;
-    db.update(users).set({ birthday: parsed.data.birthday }).where(eq(users.id, me)).run();
+    const { birthday, modes } = parsed.data;
+    const set: { birthday?: string | null; modes?: Profile["modes"] } = {};
+    if (birthday !== undefined) set.birthday = birthday;
+    if (modes !== undefined) set.modes = modes;
+    if (Object.keys(set).length) db.update(users).set(set).where(eq(users.id, me)).run();
     hub?.notify([me], { type: "profile" });
     return c.json(profile(me));
   });
