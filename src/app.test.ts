@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { formatHlc, type Friend, type Json, type LiveMessage, type LumenNotification, type Me, type Op, type Person, type PullResponse, type PushResponse } from "@lumen/shared";
 import { server_ops } from "@lumen/shared/schema/server";
 import { backfillRegistry, createApp } from "./app";
+import { memoryStore } from "./files";
 import { openDb } from "./db";
 import type { Hub } from "./live";
 
@@ -11,7 +12,7 @@ function setup() {
   const db = openDb(":memory:");
   const sent: { users: string[]; msg: LiveMessage; except?: string }[] = [];
   const hub = { notify: (users: Iterable<string>, msg: LiveMessage, except?: string) => sent.push({ users: [...users], msg, except }) } as unknown as Hub;
-  const { app } = createApp(db, { hub, legacyToken: LEGACY });
+  const { app } = createApp(db, { hub, legacyToken: LEGACY, files: memoryStore() });
   const call = async <T>(token: string | null, method: string, path: string, body?: unknown) => {
     const res = await app.request(path, {
       method,
@@ -321,3 +322,39 @@ describe("notifications, friends and the dictionary", () => {
     expect((await api.call(a.token, "POST", "/profile", { birthday: null })).body).toEqual({ birthday: null, modes });
   });
 });
+
+describe("files", () => {
+  const bytes = new Uint8Array([37, 80, 68, 70, 45, 1, 2, 3]);
+  const upload = (api: Api, token: string, id: string, space: string, block: string, data = bytes) =>
+    api.app.request(`/files/${id}?space_id=${space}&block_id=${block}&name=report.pdf&type=application/pdf`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/octet-stream" },
+      body: data,
+    });
+  const download = (api: Api, token: string, id: string) => api.app.request(`/files/${id}`, { headers: { authorization: `Bearer ${token}` } });
+
+  it("keeps a file for whoever can read its page, and only editors add files", async () => {
+    const api = setup();
+    const { a } = await workspace(api);
+    const id = "0193a0b0-0000-7000-8000-000000000001";
+    expect((await upload(api, a.token, id, "S", "P")).status).toBe(200);
+    // A retried upload is fine.
+    expect((await upload(api, a.token, id, "S", "P")).status).toBe(200);
+    const got = await download(api, a.token, id);
+    expect(got.status).toBe(200);
+    expect(got.headers.get("content-type")).toBe("application/pdf");
+    expect(new Uint8Array(await got.arrayBuffer())).toEqual(bytes);
+
+    // Someone else can't see it, until the page is shared with them.
+    const b = await api.signUp("b@lumen.test");
+    expect((await download(api, b.token, id)).status).toBe(404);
+    expect((await upload(api, b.token, "0193a0b0-0000-7000-8000-000000000002", "S", "P")).status).toBe(403);
+    await api.call(a.token, "POST", "/pages/P/shares", { email: "b@lumen.test", role: "viewer" });
+    expect((await download(api, b.token, id)).status).toBe(200);
+    // A viewer still can't add files; and a file on the other page stays hidden.
+    expect((await upload(api, b.token, "0193a0b0-0000-7000-8000-000000000003", "S", "P")).status).toBe(403);
+    await upload(api, a.token, "0193a0b0-0000-7000-8000-000000000004", "S", "Q");
+    expect((await download(api, b.token, "0193a0b0-0000-7000-8000-000000000004")).status).toBe(404);
+  });
+});
+

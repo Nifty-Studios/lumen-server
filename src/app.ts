@@ -28,6 +28,7 @@ import { checkPush, createRegistry, loadGrants } from "./access";
 import { createAuth, createLimiter } from "./auth";
 import { createAgents } from "./mcp";
 import { addNotification, mountSocial, shareNotification } from "./social";
+import { mountFiles, storeFromEnv, type FileStore } from "./files";
 import type { Db } from "./db";
 import type { Hub } from "./live";
 
@@ -50,9 +51,11 @@ export interface AppOptions {
   hub?: Hub;
   /** The single shared token from before accounts; lets its owner claim the old workspaces. */
   legacyToken?: string;
+  /** Where file bytes go (R2 in production); defaults to the environment's choice. */
+  files?: FileStore;
 }
 
-export function createApp(db: Db, { hub, legacyToken }: AppOptions = {}) {
+export function createApp(db: Db, { hub, legacyToken, files }: AppOptions = {}) {
   const app = new Hono<Env>();
   const auth = createAuth(db, (userId, n) => addNotification(db, hub, userId, n));
   const limiter = createLimiter();
@@ -103,10 +106,11 @@ export function createApp(db: Db, { hub, legacyToken }: AppOptions = {}) {
     c.set("token", token);
     await next();
   };
-  for (const path of ["/auth/logout", "/auth/claim-legacy", "/auth/ai-links", "/auth/ai-links/*", "/me", "/sync/*", "/spaces/*", "/pages/*", "/notifications", "/notifications/*", "/friends", "/friends/*", "/dictionary", "/profile"])
+  for (const path of ["/auth/logout", "/auth/claim-legacy", "/auth/ai-links", "/auth/ai-links/*", "/me", "/sync/*", "/spaces/*", "/pages/*", "/notifications", "/notifications/*", "/friends", "/friends/*", "/dictionary", "/profile", "/files/*"])
     app.use(path, signedIn);
 
   mountSocial(app, db, hub);
+  mountFiles(app, db, files ?? storeFromEnv());
 
   // --- AI connection (MCP) ---
 

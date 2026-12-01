@@ -1,0 +1,11 @@
+# The store behind lumen-sync's /files: a private R2 bucket, reachable only with the shared
+# token the server holds (Worker secret FILES_TOKEN = Fly secret LUMEN_FILES_TOKEN).
+# Deploy: npx wrangler@4 deploy (from this folder).
+name = "lumen-files"
+main = "index.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "lumen-files"
