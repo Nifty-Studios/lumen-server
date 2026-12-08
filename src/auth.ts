@@ -77,12 +77,18 @@ export function createAuth(db: Db, notify: (userId: string, n: NewNotification) 
     return db.select().from(users).where(eq(users.id, session.user_id)).get();
   }
 
+  /** Whether this is the account's password (as slow for a missing account as for a wrong password). */
+  async function checkPassword(user: UserRow | undefined, password: string) {
+    const ok = await Bun.password.verify(password, user?.password_hash ?? dummyHash);
+    return !!user && ok;
+  }
+
   const logOut = (token: string) => db.delete(sessions).where(eq(sessions.token_hash, hashToken(token))).run();
 
   const findUser = (email: string) => db.select().from(users).where(eq(users.email, email)).get();
   const getUser = (id: string) => db.select().from(users).where(eq(users.id, id)).get();
 
-  return { signUp, logIn, logOut, authenticate, findUser, getUser, acceptInvites, startSession };
+  return { signUp, logIn, logOut, authenticate, findUser, getUser, acceptInvites, startSession, checkPassword };
 }
 
 export type Auth = ReturnType<typeof createAuth>;

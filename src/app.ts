@@ -13,6 +13,8 @@ import {
   type RichText,
   logInRequestSchema,
   pullQuerySchema,
+  deleteAccountFormSchema,
+  deleteAccountRequestSchema,
   pushRequestSchema,
   removePersonSchema,
   signUpRequestSchema,
@@ -29,6 +31,8 @@ import { createAuth, createLimiter } from "./auth";
 import { createAgents } from "./mcp";
 import { addNotification, mountSocial, shareNotification } from "./social";
 import { mountFiles, storeFromEnv, type FileStore } from "./files";
+import { deleteAccount } from "./account";
+import { deletePage, privacyPage, termsPage } from "./pages";
 import type { Db } from "./db";
 import type { Hub } from "./live";
 
@@ -69,6 +73,29 @@ export function createApp(db: Db, { hub, legacyToken, files }: AppOptions = {}) 
 
   app.get("/health", (c) => c.json({ ok: true }));
 
+  // --- public pages: privacy, terms, deleting an account without the app ---
+
+  app.get("/privacy", (c) => c.html(privacyPage()));
+  app.get("/terms", (c) => c.html(termsPage()));
+  app.get("/account/delete", (c) => c.html(deletePage({ kind: "form" })));
+  app.post("/account/delete", async (c) => {
+    const form = await c.req.parseBody().catch(() => ({}) as Record<string, unknown>);
+    const parsed = deleteAccountFormSchema.safeParse({ email: form.email, password: form.password });
+    const email = typeof form.email === "string" ? form.email : "";
+    if (!parsed.success) return c.html(deletePage({ kind: "error", message: "Enter your email and password.", email }), 400);
+    if (form.confirm !== "yes") return c.html(deletePage({ kind: "error", message: "Tick the box to confirm.", email }), 400);
+    const key = `${clientIp(c)}|${parsed.data.email}`;
+    if (limiter.blocked(key)) return c.html(deletePage({ kind: "error", message: "Too many attempts. Try again in a few minutes.", email }), 429);
+    const user = auth.findUser(parsed.data.email);
+    if (!(await auth.checkPassword(user, parsed.data.password)) || !user) {
+      limiter.fail(key);
+      return c.html(deletePage({ kind: "error", message: "That email and password don't match.", email }), 401);
+    }
+    limiter.clear(key);
+    await deleteAccount(db, fileStore, hub, user.id);
+    return c.html(deletePage({ kind: "done" }));
+  });
+
   // --- accounts ---
 
   app.post("/auth/signup", async (c) => {
@@ -106,11 +133,12 @@ export function createApp(db: Db, { hub, legacyToken, files }: AppOptions = {}) 
     c.set("token", token);
     await next();
   };
-  for (const path of ["/auth/logout", "/auth/claim-legacy", "/auth/ai-links", "/auth/ai-links/*", "/me", "/sync/*", "/spaces/*", "/pages/*", "/notifications", "/notifications/*", "/friends", "/friends/*", "/dictionary", "/profile", "/files/*"])
+  for (const path of ["/auth/logout", "/auth/delete-account", "/auth/claim-legacy", "/auth/ai-links", "/auth/ai-links/*", "/me", "/sync/*", "/spaces/*", "/pages/*", "/notifications", "/notifications/*", "/friends", "/friends/*", "/dictionary", "/profile", "/files/*"])
     app.use(path, signedIn);
 
   mountSocial(app, db, hub);
-  mountFiles(app, db, files ?? storeFromEnv());
+  const fileStore = files ?? storeFromEnv();
+  mountFiles(app, db, fileStore);
 
   // --- AI connection (MCP) ---
 
@@ -147,6 +175,22 @@ export function createApp(db: Db, { hub, legacyToken, files }: AppOptions = {}) 
     const replies = (await Promise.all((batch ? body : [body]).map((m) => agents.handle(token, user, m)))).filter(Boolean);
     if (!replies.length) return c.body(null, 202);
     return c.json(batch ? replies : replies[0]);
+  });
+
+  /** Deletes the signed-in account for good; its password confirms it. */
+  app.post("/auth/delete-account", async (c) => {
+    const parsed = deleteAccountRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "Enter your password." }, 400);
+    const user = c.get("user");
+    const key = `${clientIp(c)}|${user.email}`;
+    if (limiter.blocked(key)) return c.json({ error: "Too many attempts. Try again in a few minutes." }, 429);
+    if (!(await auth.checkPassword(user, parsed.data.password))) {
+      limiter.fail(key);
+      return c.json({ error: "That password isn't right." }, 403);
+    }
+    limiter.clear(key);
+    const result = await deleteAccount(db, fileStore, hub, user.id);
+    return c.json({ ok: true, ...result });
   });
 
   app.post("/auth/logout", (c) => {

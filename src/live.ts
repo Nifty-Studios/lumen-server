@@ -6,6 +6,7 @@ import type { LiveMessage } from "@lumen/shared";
 
 export interface LiveSocket {
   send(data: string): unknown;
+  close?(code?: number, reason?: string): unknown;
   data: { userId: string; deviceId: string };
 }
 
@@ -41,6 +42,17 @@ export function createHub({ pingMs = 25_000 } = {}) {
     notify(userIds: Iterable<string>, msg: LiveMessage, exceptDevice?: string) {
       for (const id of new Set(userIds))
         for (const ws of byUser.get(id) ?? []) if (ws.data.deviceId !== exceptDevice) send(ws, msg);
+    },
+    /** Closes a user's sockets (their account was deleted). */
+    disconnect(userId: string) {
+      for (const ws of byUser.get(userId) ?? []) {
+        try {
+          ws.close?.(4001, "account deleted");
+        } catch {
+          // Already closing.
+        }
+      }
+      byUser.delete(userId);
     },
     connections: () => [...byUser.values()].reduce((n, s) => n + s.size, 0),
     close: () => clearInterval(timer),

@@ -1,18 +1,22 @@
 import { describe, expect, it } from "bun:test";
 import { formatHlc, type Friend, type Json, type LiveMessage, type LumenNotification, type Me, type Op, type Person, type PullResponse, type PushResponse } from "@lumen/shared";
-import { server_ops } from "@lumen/shared/schema/server";
+import { dictionary_words, files as filesTable, friendships, server_ops, users } from "@lumen/shared/schema/server";
 import { backfillRegistry, createApp } from "./app";
-import { memoryStore } from "./files";
+import { memoryStore, type FileStore } from "./files";
 import { openDb } from "./db";
 import type { Hub } from "./live";
 
 const LEGACY = "l".repeat(32);
 
-function setup() {
+function setup(files: FileStore = memoryStore()) {
   const db = openDb(":memory:");
   const sent: { users: string[]; msg: LiveMessage; except?: string }[] = [];
-  const hub = { notify: (users: Iterable<string>, msg: LiveMessage, except?: string) => sent.push({ users: [...users], msg, except }) } as unknown as Hub;
-  const { app } = createApp(db, { hub, legacyToken: LEGACY, files: memoryStore() });
+  const closed: string[] = [];
+  const hub = {
+    notify: (users: Iterable<string>, msg: LiveMessage, except?: string) => sent.push({ users: [...users], msg, except }),
+    disconnect: (user: string) => closed.push(user),
+  } as unknown as Hub;
+  const { app } = createApp(db, { hub, legacyToken: LEGACY, files });
   const call = async <T>(token: string | null, method: string, path: string, body?: unknown) => {
     const res = await app.request(path, {
       method,
@@ -23,7 +27,7 @@ function setup() {
   };
   const signUp = async (email: string, name = email.split("@")[0]!) =>
     (await call<{ token: string; user: { id: string } }>(null, "POST", "/auth/signup", { email, password: "correct horse", name, device_name: "test" })).body;
-  return { db, app, call, signUp, sent };
+  return { db, app, call, signUp, sent, closed };
 }
 
 let wall = 1;
@@ -358,3 +362,67 @@ describe("files", () => {
   });
 });
 
+
+describe("deleting an account", () => {
+  it("deletes the account, its workspaces and files, and its place in other people's", async () => {
+    const store = memoryStore();
+    const deleted: string[] = [];
+    const api = setup({ ...store, delete: async (key) => (deleted.push(key), store.delete(key)) });
+    const { a } = await workspace(api);
+    const b = await api.signUp("b@lumen.test");
+    // B shares in A's workspace and has a workspace of their own with a file in it.
+    await api.call(a.token, "POST", "/spaces/S/members", { email: "b@lumen.test", role: "editor" });
+    await push(api, b.token, "b1", [...newSpace("B", "b1"), ...newBlock("BP", "B", "B", "b1", "page", "space")]);
+    await api.call(b.token, "POST", "/spaces/B/members", { email: "a@lumen.test", role: "viewer" });
+    const fileId = "0193a0b0-0000-7000-8000-0000000000b1";
+    const up = await api.app.request(`/files/${fileId}?space_id=B&block_id=BP&name=n.pdf&type=application/pdf`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${b.token}`, "content-type": "application/octet-stream" },
+      body: new Uint8Array([1, 2, 3]),
+    });
+    expect(up.status).toBe(200);
+    await api.call(b.token, "POST", "/friends", { email: "a@lumen.test" });
+    expect((await api.call(b.token, "POST", "/dictionary", { add: ["lumenish"] })).status).toBe(200);
+
+    // The password has to be right.
+    expect((await api.call(b.token, "POST", "/auth/delete-account", { password: "wrong one" })).status).toBe(403);
+    expect((await api.call(b.token, "POST", "/auth/delete-account", {})).status).toBe(400);
+    const done = await api.call<{ ok: boolean; workspaces: number; files: number }>(b.token, "POST", "/auth/delete-account", { password: "correct horse" });
+    expect(done.body).toEqual({ ok: true, workspaces: 1, files: 1 });
+
+    // B is gone: the session, the account, the workspace, the file, the friendship.
+    expect((await api.call(b.token, "GET", "/me")).status).toBe(401);
+    expect((await api.call(null, "POST", "/auth/login", { email: "b@lumen.test", password: "correct horse", device_name: "x" })).status).toBe(401);
+    expect(api.db.select().from(users).all().map((u) => u.email)).toEqual(["a@lumen.test"]);
+    expect(api.db.select().from(filesTable).all()).toEqual([]);
+    expect(api.db.select().from(friendships).all()).toEqual([]);
+    expect(api.db.select().from(dictionary_words).all()).toEqual([]);
+    expect(deleted).toEqual([fileId]);
+    expect(api.closed).toEqual([b.user.id]);
+    // A loses B's workspace (and is told), keeps their own, and B is no longer a member of it.
+    expect(api.sent.some((m) => m.users.includes(a.user.id) && m.msg.type === "access")).toBe(true);
+    const meA = await me(api, a.token);
+    expect(meA.spaces).toEqual([{ id: "S", role: "owner" }]);
+    expect((await api.call<{ people: Person[] }>(a.token, "GET", "/spaces/S/members")).body.people.map((p) => p.email)).toEqual(["a@lumen.test"]);
+    expect((await pull(api, a.token)).ops.every((o) => o.record_id !== "BP")).toBe(true);
+    // The email is free again.
+    expect((await api.call(null, "POST", "/auth/signup", { email: "b@lumen.test", password: "correct horse", name: "B", device_name: "x" })).status).toBe(200);
+  });
+
+  it("has a web page for deleting without the app, and the privacy and terms pages", async () => {
+    const api = setup();
+    await api.signUp("c@lumen.test");
+    for (const path of ["/privacy", "/terms", "/account/delete"]) {
+      const res = await api.app.request(path);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toContain("text/html");
+    }
+    const post = (fields: Record<string, string>) => api.app.request("/account/delete", { method: "POST", body: new URLSearchParams(fields) });
+    expect((await post({ email: "c@lumen.test", password: "correct horse" })).status).toBe(400); // not confirmed
+    expect((await post({ email: "c@lumen.test", password: "nope", confirm: "yes" })).status).toBe(401);
+    const ok = await post({ email: "C@lumen.test", password: "correct horse", confirm: "yes" });
+    expect(ok.status).toBe(200);
+    expect(await ok.text()).toContain("Your account is deleted");
+    expect(api.db.select().from(users).all()).toEqual([]);
+  });
+});
