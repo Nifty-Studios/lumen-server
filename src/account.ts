@@ -11,12 +11,14 @@
 
 import { eq, inArray, or } from "drizzle-orm";
 import {
+  channel_members,
   dictionary_words,
   files,
   friendships,
   invites,
   notifications,
   page_shares,
+  reading_channels,
   server_ops,
   server_records,
   sessions,
@@ -24,6 +26,7 @@ import {
   users,
 } from "@lumen/shared/schema/server";
 import type { Db } from "./db";
+import { forgetChannels } from "./channels";
 import type { FileStore } from "./files";
 import type { Hub } from "./live";
 
@@ -60,7 +63,14 @@ export async function deleteAccount(db: Db, store: FileStore, hub: Hub | undefin
       tx.delete(invites).where(inArray(invites.space_id, owned)).run();
       tx.delete(notifications).where(inArray(notifications.space_id, owned)).run();
       tx.delete(files).where(inArray(files.space_id, owned)).run();
+      // Channels on books in those workspaces have nothing left to read.
+      const books = tx.select({ id: reading_channels.id }).from(reading_channels).where(inArray(reading_channels.space_id, owned)).all().map((r) => r.id);
+      if (books.length) {
+        tx.delete(channel_members).where(inArray(channel_members.channel_id, books)).run();
+        tx.delete(reading_channels).where(inArray(reading_channels.id, books)).run();
+      }
     }
+    forgetChannels(tx as unknown as Db, userId);
     tx.delete(space_members).where(eq(space_members.user_id, userId)).run();
     tx.delete(page_shares).where(eq(page_shares.user_id, userId)).run();
     tx.delete(invites).where(eq(invites.invited_by, userId)).run();

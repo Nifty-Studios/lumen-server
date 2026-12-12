@@ -26,6 +26,7 @@ import { hashToken } from "./auth";
 type Env = { Variables: { user: UserRow; token: string } };
 
 const MAX_NOTIFICATIONS = 100;
+const OLD_KINDS = ["page_shared", "space_shared", "friend_request", "friend_accepted"] as const;
 
 export interface NewNotification {
   kind: NotificationKind;
@@ -35,6 +36,7 @@ export interface NewNotification {
   pageId?: string | undefined;
   spaceId?: string | undefined;
   friendshipId?: string | undefined;
+  channelId?: string | undefined;
 }
 
 /** Stores a notification for someone, tells their open devices and pushes to their closed phones. */
@@ -51,6 +53,7 @@ export function addNotification(db: Db, hub: Hub | undefined, userId: string, n:
       page_id: n.pageId ?? null,
       space_id: n.spaceId ?? null,
       friendship_id: n.friendshipId ?? null,
+      channel_id: n.channelId ?? null,
       created_at: Date.now(),
     })
     .run();
@@ -96,8 +99,15 @@ export function mountSocial(app: Hono<Env>, db: Db, hub: Hub | undefined, push?:
 
   // --- notifications ---
 
-  const listNotifications = (userId: string): LumenNotification[] => {
-    const rows = db.select().from(notifications).where(eq(notifications.user_id, userId)).orderBy(desc(notifications.created_at)).limit(MAX_NOTIFICATIONS).all();
+  /** Apps before 3.0 fail on kinds they don't know: they only get the kinds they had. */
+  const listNotifications = (userId: string, v3 = true): LumenNotification[] => {
+    const rows = db
+      .select()
+      .from(notifications)
+      .where(and(eq(notifications.user_id, userId), v3 ? undefined : inArray(notifications.kind, [...OLD_KINDS])))
+      .orderBy(desc(notifications.created_at))
+      .limit(MAX_NOTIFICATIONS)
+      .all();
     const actors = usersById(rows.flatMap((r) => (r.actor_id ? [r.actor_id] : [])));
     return rows.map((r) => {
       const actor = r.actor_id ? actors.get(r.actor_id) : undefined;
@@ -111,12 +121,13 @@ export function mountSocial(app: Hono<Env>, db: Db, hub: Hub | undefined, push?:
         ...(r.page_id ? { page_id: r.page_id } : {}),
         ...(r.space_id ? { space_id: r.space_id } : {}),
         ...(r.friendship_id ? { friendship_id: r.friendship_id } : {}),
+        ...(r.channel_id ? { channel_id: r.channel_id } : {}),
         ...(r.read_at ? { read_at: r.read_at } : {}),
       };
     });
   };
 
-  app.get("/notifications", (c) => c.json({ notifications: listNotifications(c.get("user").id) }));
+  app.get("/notifications", (c) => c.json({ notifications: listNotifications(c.get("user").id, Number(c.req.query("v") ?? 0) >= 3) }));
 
   app.post("/notifications/read", async (c) => {
     const parsed = markReadSchema.safeParse(await c.req.json().catch(() => ({})));

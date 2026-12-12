@@ -31,6 +31,7 @@ import { createAuth, createLimiter } from "./auth";
 import { createAgents } from "./mcp";
 import { addNotification, mountSocial, shareNotification, type NewNotification } from "./social";
 import type { Pusher } from "./push";
+import { mountChannels } from "./channels";
 import { mountFiles, storeFromEnv, type FileStore } from "./files";
 import { deleteAccount } from "./account";
 import { deletePage, privacyPage, termsPage } from "./pages";
@@ -137,10 +138,11 @@ export function createApp(db: Db, { hub, legacyToken, files, push }: AppOptions 
     c.set("token", token);
     await next();
   };
-  for (const path of ["/auth/logout", "/auth/delete-account", "/auth/claim-legacy", "/auth/ai-links", "/auth/ai-links/*", "/me", "/sync/*", "/spaces/*", "/pages/*", "/notifications", "/notifications/*", "/friends", "/friends/*", "/dictionary", "/profile", "/files/*", "/push"])
+  for (const path of ["/auth/logout", "/auth/delete-account", "/auth/claim-legacy", "/auth/ai-links", "/auth/ai-links/*", "/me", "/sync/*", "/spaces/*", "/pages/*", "/notifications", "/notifications/*", "/friends", "/friends/*", "/dictionary", "/profile", "/files/*", "/push", "/channels", "/channels/*"])
     app.use(path, signedIn);
 
   mountSocial(app, db, hub, push);
+  mountChannels(app, db, hub, note);
   const fileStore = files ?? storeFromEnv();
   mountFiles(app, db, fileStore);
 
