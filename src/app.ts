@@ -29,7 +29,8 @@ import { invites, page_shares, server_ops, server_records, sessions, space_membe
 import { checkPush, createRegistry, loadGrants } from "./access";
 import { createAuth, createLimiter } from "./auth";
 import { createAgents } from "./mcp";
-import { addNotification, mountSocial, shareNotification } from "./social";
+import { addNotification, mountSocial, shareNotification, type NewNotification } from "./social";
+import type { Pusher } from "./push";
 import { mountFiles, storeFromEnv, type FileStore } from "./files";
 import { deleteAccount } from "./account";
 import { deletePage, privacyPage, termsPage } from "./pages";
@@ -57,11 +58,14 @@ export interface AppOptions {
   legacyToken?: string;
   /** Where file bytes go (R2 in production); defaults to the environment's choice. */
   files?: FileStore;
+  /** Push to phones (FCM), when the server has it set up. */
+  push?: Pusher;
 }
 
-export function createApp(db: Db, { hub, legacyToken, files }: AppOptions = {}) {
+export function createApp(db: Db, { hub, legacyToken, files, push }: AppOptions = {}) {
   const app = new Hono<Env>();
-  const auth = createAuth(db, (userId, n) => addNotification(db, hub, userId, n));
+  const note = (userId: string, n: NewNotification) => addNotification(db, hub, userId, n, push);
+  const auth = createAuth(db, note);
   const limiter = createLimiter();
 
   // The desktop app calls from a webview origin. Any origin is fine: auth is a bearer token
@@ -133,10 +137,10 @@ export function createApp(db: Db, { hub, legacyToken, files }: AppOptions = {}) 
     c.set("token", token);
     await next();
   };
-  for (const path of ["/auth/logout", "/auth/delete-account", "/auth/claim-legacy", "/auth/ai-links", "/auth/ai-links/*", "/me", "/sync/*", "/spaces/*", "/pages/*", "/notifications", "/notifications/*", "/friends", "/friends/*", "/dictionary", "/profile", "/files/*"])
+  for (const path of ["/auth/logout", "/auth/delete-account", "/auth/claim-legacy", "/auth/ai-links", "/auth/ai-links/*", "/me", "/sync/*", "/spaces/*", "/pages/*", "/notifications", "/notifications/*", "/friends", "/friends/*", "/dictionary", "/profile", "/files/*", "/push"])
     app.use(path, signedIn);
 
-  mountSocial(app, db, hub);
+  mountSocial(app, db, hub, push);
   const fileStore = files ?? storeFromEnv();
   mountFiles(app, db, fileStore);
 
@@ -370,7 +374,7 @@ export function createApp(db: Db, { hub, legacyToken, files }: AppOptions = {}) 
     if (target) {
       const current = db.select().from(space_members).where(and(eq(space_members.space_id, id), eq(space_members.user_id, target.id))).get();
       if (current?.role === "owner" && role !== "owner" && ownerCount(id) <= 1) return c.json({ error: "A workspace needs at least one owner." }, 400);
-      if (!current) addNotification(db, hub, target.id, shareNotification("space", me, title ?? nameFromOps(id), role, id, id));
+      if (!current) note(target.id, shareNotification("space", me, title ?? nameFromOps(id), role, id, id));
       db.insert(space_members)
         .values({ space_id: id, user_id: target.id, role, added_at: Date.now() })
         .onConflictDoUpdate({ target: [space_members.space_id, space_members.user_id], set: { role } })
@@ -433,7 +437,7 @@ export function createApp(db: Db, { hub, legacyToken, files }: AppOptions = {}) 
     if (target) {
       if (loadGrants(db, target.id).spaces.has(page.spaceId)) return c.json({ error: "They're already in this workspace, so they can see this page." }, 409);
       const had = db.select().from(page_shares).where(and(eq(page_shares.page_id, page.id), eq(page_shares.user_id, target.id))).get();
-      if (!had) addNotification(db, hub, target.id, shareNotification("page", me, title ?? nameFromOps(page.id), role, page.id, page.spaceId));
+      if (!had) note(target.id, shareNotification("page", me, title ?? nameFromOps(page.id), role, page.id, page.spaceId));
       db.insert(page_shares)
         .values({ page_id: page.id, user_id: target.id, space_id: page.spaceId, role, added_at: Date.now() })
         .onConflictDoUpdate({ target: [page_shares.page_id, page_shares.user_id], set: { role } })

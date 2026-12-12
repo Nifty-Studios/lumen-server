@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { backfillRegistry, createApp } from "./app";
+import { pusherFromEnv } from "./push";
 import { openDb } from "./db";
 import { createHub, type LiveSocket } from "./live";
 
@@ -14,7 +15,7 @@ mkdirSync(dirname(dbPath), { recursive: true });
 const db = openDb(dbPath);
 backfillRegistry(db);
 const hub = createHub();
-const { app, auth } = createApp(db, { hub, legacyToken });
+const { app, auth } = createApp(db, { hub, legacyToken, push: pusherFromEnv(db) });
 const port = Number(process.env.PORT ?? 8787);
 
 Bun.serve<LiveSocket["data"]>({

@@ -10,15 +10,18 @@ import {
   friendRequestSchema,
   markReadSchema,
   profileChangeSchema,
+  pushRegistrationSchema,
   uuidv7,
   type Friend,
   type LumenNotification,
   type NotificationKind,
   type Profile,
 } from "@lumen/shared";
-import { dictionary_words, friendships, notifications, users, type UserRow } from "@lumen/shared/schema/server";
+import { dictionary_words, friendships, notifications, sessions, users, type UserRow } from "@lumen/shared/schema/server";
 import type { Db } from "./db";
 import type { Hub } from "./live";
+import type { Pusher } from "./push";
+import { hashToken } from "./auth";
 
 type Env = { Variables: { user: UserRow; token: string } };
 
@@ -34,11 +37,12 @@ export interface NewNotification {
   friendshipId?: string | undefined;
 }
 
-/** Stores a notification for someone and tells their open devices. */
-export function addNotification(db: Db, hub: Hub | undefined, userId: string, n: NewNotification) {
+/** Stores a notification for someone, tells their open devices and pushes to their closed phones. */
+export function addNotification(db: Db, hub: Hub | undefined, userId: string, n: NewNotification, push?: Pusher) {
+  const id = uuidv7();
   db.insert(notifications)
     .values({
-      id: uuidv7(),
+      id,
       user_id: userId,
       kind: n.kind,
       title: n.title,
@@ -51,6 +55,9 @@ export function addNotification(db: Db, hub: Hub | undefined, userId: string, n:
     })
     .run();
   hub?.notify([userId], { type: "inbox" });
+  push
+    ?.send(userId, { id, title: n.title, body: n.body, kind: n.kind, pageId: n.pageId, spaceId: n.spaceId }, hub?.devices(userId) ?? new Set())
+    .catch((e) => console.warn("push", e));
 }
 
 const roleWords = (role: string) => (role === "viewer" ? "you can view it" : role === "owner" ? "you're an owner" : "you can edit it");
@@ -63,7 +70,26 @@ export function shareNotification(kind: "page" | "space", by: Pick<UserRow, "id"
     : { kind: "space_shared", title: `${by.name} added you to a workspace`, body: `${name} · ${roleWords(role)}`, actorId: by.id, spaceId };
 }
 
-export function mountSocial(app: Hono<Env>, db: Db, hub: Hub | undefined) {
+export function mountSocial(app: Hono<Env>, db: Db, hub: Hub | undefined, push?: Pusher) {
+  const note = (userId: string, n: NewNotification) => addNotification(db, hub, userId, n, push);
+  // ---- push: this session's phone token ----
+  app.post("/push", async (c) => {
+    const parsed = pushRegistrationSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "That isn't a push token." }, 400);
+    const { platform, token, device_id } = parsed.data;
+    // A token belongs to one install: another session that had it (an earlier sign-in) lets go.
+    db.update(sessions).set({ push_platform: null, push_token: null, push_device: null }).where(eq(sessions.push_token, token)).run();
+    db.update(sessions)
+      .set({ push_platform: platform, push_token: token, push_device: device_id })
+      .where(eq(sessions.token_hash, hashToken(c.get("token"))))
+      .run();
+    return c.json({ ok: true });
+  });
+  app.delete("/push", (c) => {
+    db.update(sessions).set({ push_platform: null, push_token: null, push_device: null }).where(eq(sessions.token_hash, hashToken(c.get("token")))).run();
+    return c.json({ ok: true });
+  });
+
   const publicUser = (u: UserRow) => ({ id: u.id, email: u.email, name: u.name });
   const usersById = (ids: string[]) =>
     new Map((ids.length ? db.select().from(users).where(inArray(users.id, [...new Set(ids)])).all() : []).map((u) => [u.id, u]));
@@ -150,7 +176,7 @@ export function mountSocial(app: Hono<Env>, db: Db, hub: Hub | undefined) {
       .set({ read_at: Date.now() })
       .where(and(eq(notifications.user_id, me.id), eq(notifications.friendship_id, row.id), isNull(notifications.read_at)))
       .run();
-    addNotification(db, hub, row.requester_id, {
+    note(row.requester_id, {
       kind: "friend_accepted",
       title: `${me.name} accepted your friend request`,
       body: "You can now share with them in one tap.",
@@ -176,7 +202,7 @@ export function mountSocial(app: Hono<Env>, db: Db, hub: Hub | undefined) {
     else if (!existing) {
       const id = uuidv7();
       db.insert(friendships).values({ id, requester_id: me.id, addressee_id: other.id, status: "pending", created_at: Date.now() }).run();
-      addNotification(db, hub, other.id, {
+      note(other.id, {
         kind: "friend_request",
         title: `${me.name} wants to be friends`,
         body: `${me.email} · accept to share with each other in one tap`,

@@ -8,7 +8,7 @@ import { invites, page_shares, sessions, space_members, users, type UserRow } fr
 import type { Db } from "./db";
 import { shareNotification, type NewNotification } from "./social";
 
-const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
+export const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
 /** Session activity is recorded at most this often. */
 const SEEN_EVERY = 3_600_000;
 

@@ -54,6 +54,8 @@ export function createHub({ pingMs = 25_000 } = {}) {
       }
       byUser.delete(userId);
     },
+    /** The devices this person has connected right now. */
+    devices: (userId: string) => new Set([...(byUser.get(userId) ?? [])].map((ws) => ws.data.deviceId)),
     connections: () => [...byUser.values()].reduce((n, s) => n + s.size, 0),
     close: () => clearInterval(timer),
   };
